@@ -1,0 +1,54 @@
+name: F02 sandbox
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source branch to test
+        type: choice
+        options: [f02/base, f02/acceptance]
+        required: true
+      sha:
+        description: Exact reviewed head commit SHA
+        type: string
+        required: true
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  verify:
+    name: Run the synthetic F02 check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TARGET_REF: ${{ inputs.ref }}
+      TARGET_SHA: ${{ inputs.sha }}
+    steps:
+      - name: Verify the selected ref and SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$TARGET_REF" in f02/base|f02/acceptance) ;; *) exit 1;; esac
+          [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]
+          observed=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$TARGET_REF" --jq .object.sha)
+          test "$observed" = "$TARGET_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - id: fixture
+        continue-on-error: true
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          grep -Fxq 'orvanta-f02: verified' README.md
+      - name: Publish the result on the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ steps.fixture.outcome }}
+        run: |
+          case "$OUTCOME" in success|failure) ;; *) exit 1;; esac
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$TARGET_SHA" \
+            -f state="$OUTCOME" -f context=f02-verify \
+            -f description="F02 synthetic fixture $OUTCOME" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          test "$OUTCOME" = success
